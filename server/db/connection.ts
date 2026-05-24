@@ -1,81 +1,83 @@
 /**
  * @file server/db/connection.ts
- * Couche d'accès à la base de données MySQL.
+ * Couche d'accès SQLite (better-sqlite3).
  *
- * Sécurité : TOUTES les requêtes utilisent des prepared statements (placeholders `?`)
- * pour prévenir les injections SQL — conformément aux spécifications du projet.
+ * Remplace MySQL/mysql2 — l'API publique (query / execute) reste identique
+ * pour que les modèles n'aient rien à changer.
  *
- * Pattern : pool de connexions (recommandé pour Electron + Express embarqué).
+ * Différence clé vs MySQL :
+ *   - better-sqlite3 est SYNCHRONE → plus simple, parfait pour Electron
+ *   - On wrappe dans des fonctions async pour garder la même interface
  */
 
-import mysql, { ExecuteValues } from 'mysql2/promise'
+import Database from 'better-sqlite3'
+import path from 'path'
+import fs from 'fs'
 import 'dotenv/config'
-// ── Configuration ──────────────────────────────────────────────────────────
-// En production Electron, ces valeurs viendraient du store Electron ou d'un .env local.
-const DB_CONFIG: mysql.PoolOptions = {
-  host:               process.env.DB_HOST     ?? 'localhost',
-  port:               parseInt(process.env.DB_PORT ?? '3306'),
-  user:               process.env.DB_USER     ?? 'root',
-  password:           process.env.DB_PASSWORD ?? '',
-  database:           process.env.DB_NAME     ?? 'procureflow_db',
-  waitForConnections: true,
-  connectionLimit:    10,
-  queueLimit:         0,
-  // Assure que les dates MySQL sont retournées en string ISO, pas en Date JS
-  dateStrings: true,
-  timezone: 'local',
-}
 
-// ── Singleton Pool ─────────────────────────────────────────────────────────
-let pool: mysql.Pool | null = null
+// ── Chemin du fichier .db ──────────────────────────────────────────────────
 
-/**
- * Retourne le pool MySQL singleton.
- * Le crée à la première utilisation (lazy initialization).
- */
-export function getPool(): mysql.Pool {
-  if (!pool) {
-    pool = mysql.createPool(DB_CONFIG)
+function getDbPath(): string {
+  // Production Electron : dossier userData de l'app
+  // ~/.config/ProcureFlow/procureflow.db  (Linux)
+  // C:\Users\X\AppData\Roaming\ProcureFlow\procureflow.db  (Windows)
+  if (process.env.NODE_ENV === 'production' && process.env.ELECTRON_USER_DATA) {
+    return path.join(process.env.ELECTRON_USER_DATA, 'procureflow.db')
   }
-  return pool
+  // Développement : fichier local dans le projet
+  return path.join(process.cwd(), 'procureflow-dev.db')
 }
 
+// ── Singleton DB ───────────────────────────────────────────────────────────
+
+let db: Database.Database | null = null
+
+export function getDb(): Database.Database {
+  if (!db) {
+    const dbPath = getDbPath()
+    const dir = path.dirname(dbPath)
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+
+    db = new Database(dbPath)
+    db.pragma('journal_mode = WAL')  // meilleures performances
+    db.pragma('foreign_keys = ON')   // activer les clés étrangères
+
+    console.log(`✅ SQLite connecté : ${dbPath}`)
+  }
+  return db
+}
+
+// ── Helpers publics (interface identique à l'ancienne version MySQL) ────────
+
 /**
- * Exécute une requête préparée et retourne les résultats.
- *
+ * Exécute une requête SELECT.
  * @param sql    - Requête SQL avec placeholders `?`
- * @param params - Tableau des valeurs à substituer (dans l'ordre des `?`)
- * @returns      Tableau de lignes typées
- *
- * @example
- * const produits = await query<Produit>('SELECT * FROM produits WHERE id = ?', [42])
+ * @param params - Valeurs à substituer
  */
-export async function query<T>(sql: string, params: any[] = []): Promise<T[]> {
-  const pool = getPool()
-  const [rows] = await pool.execute<mysql.RowDataPacket[]>(sql, params)
-  return rows as T[]
+export async function query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+  const stmt = getDb().prepare(sql)
+  return stmt.all(...params) as T[]
 }
 
 /**
- * Exécute une requête d'écriture (INSERT / UPDATE / DELETE).
- *
- * @param sql    - Requête SQL avec placeholders `?`
- * @param params - Tableau des valeurs à substituer
- * @returns      Résultat contenant insertId, affectedRows, etc.
+ * Exécute une requête INSERT / UPDATE / DELETE.
+ * Retourne { insertId, affectedRows } — même interface que mysql2.
  */
-export async function execute(sql: string, params: any[] = []): Promise<mysql.ResultSetHeader> {
-  const pool = getPool()
-  const [result] = await pool.execute<mysql.ResultSetHeader>(sql, params)
-  return result
+export async function execute(
+  sql: string,
+  params: unknown[] = []
+): Promise<{ insertId: number; affectedRows: number }> {
+  const stmt   = getDb().prepare(sql)
+  const result = stmt.run(...params)
+  return {
+    insertId:     result.lastInsertRowid as number,
+    affectedRows: result.changes,
+  }
 }
 
 /**
- * Ferme proprement toutes les connexions du pool.
- * À appeler lors de l'arrêt de l'application Electron.
+ * Ferme proprement la connexion SQLite.
  */
 export async function closePool(): Promise<void> {
-  if (pool) {
-    await pool.end()
-    pool = null
-  }
+  if (db) { db.close(); db = null }
 }

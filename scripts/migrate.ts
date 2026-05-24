@@ -1,78 +1,92 @@
 /**
  * @file scripts/migrate.ts
- * Crée le schéma MySQL complet (tables + index).
+ * Crée le schéma SQLite (tables + index).
  * Exécuter avec : npm run db:migrate
  *
- * Toutes les requêtes utilisent IF NOT EXISTS pour idempotence.
+ * Différences SQLite vs MySQL :
+ *   - AUTO_INCREMENT → INTEGER PRIMARY KEY (SQLite auto-incrémente implicitement)
+ *   - DATETIME → TEXT (SQLite stocke les dates en texte ISO)
+ *   - ENGINE=InnoDB → supprimé (SQLite n'a qu'un seul moteur)
+ *   - Les clés étrangères sont activées via PRAGMA dans connection.ts
  */
 
-import { execute, closePool } from '../server/db/connection'
+import { getDb, closePool } from '../server/db/connection'
 
 const migrations: { name: string; sql: string }[] = [
   {
     name: 'CREATE TABLE produits',
     sql: `
       CREATE TABLE IF NOT EXISTS produits (
-        id          INT AUTO_INCREMENT PRIMARY KEY,
-        nom         VARCHAR(255) NOT NULL,
-        sku         VARCHAR(100) NOT NULL UNIQUE,
-        categorie   VARCHAR(100) NOT NULL DEFAULT 'Divers',
-        stock       INT          NOT NULL DEFAULT 0,
-        cree_le     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        modifie_le  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX idx_categorie (categorie),
-        INDEX idx_sku       (sku)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        nom         TEXT    NOT NULL,
+        sku         TEXT    NOT NULL UNIQUE,
+        categorie   TEXT    NOT NULL DEFAULT 'Divers',
+        stock       INTEGER NOT NULL DEFAULT 0,
+        cree_le     TEXT    NOT NULL DEFAULT (datetime('now')),
+        modifie_le  TEXT    NOT NULL DEFAULT (datetime('now'))
+      );
     `,
+  },
+  {
+    name: 'CREATE INDEX idx_produits_sku',
+    sql: `CREATE INDEX IF NOT EXISTS idx_produits_sku ON produits(sku);`,
   },
   {
     name: 'CREATE TABLE fournisseurs',
     sql: `
       CREATE TABLE IF NOT EXISTS fournisseurs (
-        id                 INT AUTO_INCREMENT PRIMARY KEY,
-        produit_id         INT          NOT NULL,
-        nom                VARCHAR(255) NOT NULL,
-        prix_unitaire      DECIMAL(10,2) NOT NULL,
-        frais_port         VARCHAR(100)  NOT NULL DEFAULT '',
-        delai_livraison    VARCHAR(100)  NOT NULL DEFAULT '',
-        minimum_commande   VARCHAR(100)  NOT NULL DEFAULT '',
-        notes              TEXT,
-        cree_le            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        modifie_le         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (produit_id) REFERENCES produits(id) ON DELETE CASCADE,
-        INDEX idx_produit_id   (produit_id),
-        INDEX idx_prix         (prix_unitaire)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+        produit_id         INTEGER NOT NULL,
+        nom                TEXT    NOT NULL,
+        prix_unitaire      REAL    NOT NULL,
+        frais_port         TEXT    NOT NULL DEFAULT '',
+        delai_livraison    TEXT    NOT NULL DEFAULT '',
+        minimum_commande   TEXT    NOT NULL DEFAULT '',
+        notes              TEXT    NOT NULL DEFAULT '',
+        cree_le            TEXT    NOT NULL DEFAULT (datetime('now')),
+        modifie_le         TEXT    NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (produit_id) REFERENCES produits(id) ON DELETE CASCADE
+      );
     `,
+  },
+  {
+    name: 'CREATE INDEX idx_fournisseurs_produit',
+    sql: `CREATE INDEX IF NOT EXISTS idx_fournisseurs_produit ON fournisseurs(produit_id);`,
   },
   {
     name: 'CREATE TABLE operations_fichier',
     sql: `
       CREATE TABLE IF NOT EXISTS operations_fichier (
-        id              INT AUTO_INCREMENT PRIMARY KEY,
-        type            ENUM('Import','Export') NOT NULL,
-        nom_fichier     VARCHAR(255) NOT NULL,
-        statut          ENUM('En cours','Terminé','Erreur') NOT NULL DEFAULT 'En cours',
-        nb_lignes       INT,
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        type            TEXT    NOT NULL CHECK(type IN ('Import','Export')),
+        nom_fichier     TEXT    NOT NULL,
+        statut          TEXT    NOT NULL DEFAULT 'En cours'
+                                CHECK(statut IN ('En cours','Terminé','Erreur')),
+        nb_lignes       INTEGER,
         message_erreur  TEXT,
-        date            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        date            TEXT    NOT NULL DEFAULT (datetime('now'))
+      );
     `,
   },
 ]
 
 async function migrate(): Promise<void> {
-  console.log('Démarrage des migrations...\n')
+  console.log('🚀 Démarrage des migrations SQLite...\n')
+
+  // SQLite : on peut exécuter plusieurs statements via db.exec()
+  const db = getDb()
+
   for (const m of migrations) {
-    process.stdout.write(`${m.name}... `)
-    await execute(m.sql)
-    console.log('done')
+    process.stdout.write(`  ▸ ${m.name}... `)
+    db.exec(m.sql)
+    console.log('✓')
   }
-  console.log('\nMigrations terminées.')
+
+  console.log('\n✅ Migrations terminées.')
   await closePool()
 }
 
 migrate().catch(err => {
-  console.error('Erreur de migration :', err)
+  console.error('❌ Erreur de migration :', err)
   process.exit(1)
 })

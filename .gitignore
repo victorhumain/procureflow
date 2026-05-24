@@ -1,12 +1,9 @@
-# ── Dépendances ────────────────────────────────────────────────────────────
 node_modules/
 
-# ── Base de données locale (dev) ───────────────────────────────────────────
 *.db
 *.db-shm
 *.db-wal
 
-# ── Variables d'environnement ──────────────────────────────────────────────
 .env
 .env.local
 
